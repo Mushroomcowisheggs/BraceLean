@@ -1,85 +1,96 @@
-# BraceLean —— Lean 4 花括号方言工具集
+# BraceLean — Brace-style Dialect Toolkit for Lean 4
 
-把 Lean 4 的布局敏感语法（缩进承载结构）改写为显式花括号 + 分号风格。
-两件工具：
+> 中文版本：[README.zh-CN.md](README.zh-CN.md)
 
-| 工具 | 文件 | 作用 |
+Rewrite Lean 4's layout-sensitive syntax (structure carried by indentation) in an
+explicit brace + semicolon style. Two tools:
+
+| Tool | File | Purpose |
 |---|---|---|
-| **对接器** | [Brace.lean](Brace.lean) | 可复用模块：`import Brace` 后可直接手写花括号方言 |
-| **一键规范器** | [bracenorm.lean](bracenorm.lean) | 把标准布局风格的 `.lean` 文件自动转换为花括号方言 |
+| **Adapter** | [Brace.lean](Brace.lean) | Reusable module: `import Brace`, then write the brace dialect directly |
+| **One-shot normalizer** | [bracenorm.lean](bracenorm.lean) | Automatically converts a layout-style `.lean` file to the brace dialect |
 
-环境：Lean 4.36.0（其他版本未实测）。
+Requirements: Lean 4.36.0 (other versions untested).
 
-## 对接器用法
+## Adapter usage
 
 ```sh
-lean -o Brace.olean Brace.lean      # 一次性编译出 .olean
-lean 你的文件.lean                   # 需让 LEAN_PATH 指向本目录（含 Brace.olean）
+lean -o Brace.olean Brace.lean      # build the .olean once
+lean your_file.lean                 # make sure LEAN_PATH points at this directory (containing Brace.olean)
 ```
 
-之后在文件里 `import Brace`，即可使用：
+Then `import Brace` in your file to use:
 
-| 方言语法 | 替代的布局敏感写法 |
+| Dialect syntax | Layout-sensitive form it replaces |
 |---|---|
-| `block' { c1; c2; ... }` | 顶层命令序列 |
+| `block' { c1; c2; ... }` | top-level command sequence |
 | `namespace' N { ... }` / `section' [N] { ... }` | `namespace ... end` |
 | `mutual' { ... }` | `mutual ... end` |
 | `match' e with { p => e; ... }` | `match ... with \| ...` |
 | `fun' { p => e; ... }` | `fun \| ...` |
-| `by' { t1; t2; ... }` | `by` 策略块 |
-| `struct' { x := v; ... }` | 结构体实例值 `{ x := v, ... }` |
-| `structure' S where { x : T; ... }` | `structure` 字段 |
+| `by' { t1; t2; ... }` | `by` tactic block |
+| `struct' { x := v; ... }` | struct instance `{ x := v, ... }` |
+| `structure' S where { x : T; ... }` | `structure` fields |
 
-原生即免布局、直接使用：`do { ...; ... }`、`let x := e; ...`、
-`if c then { ... } else { ... }`、`for ... do { ... }`、inductive 的 `|` 分支。
+Natively layout-free, use as-is: `do { ...; ... }`, `let x := e; ...`,
+`if c then { ... } else { ... }`, `for ... do { ... }`, inductive `|` alternatives.
 
-要点：
+Notes:
 
-- 所有方言语法都基于 `sepBy` 分隔符解析或宏展开建树，**与缩进完全无关**；
-- `do { }` 项之间**必须写 `;`**（否则相邻项会被拼成应用表达式）；
-- `do` 项/花括号分支内部原生免布局（`withoutPosition`），但 `by { }` 与结构体
-  字面量 `{ }` 内部仍有列检查（元素列 ≥ 首元素列）——所以多行错列场景用
-  `by'` / `struct'`；
-- `{ }` 字面量用逗号、方言 `struct'` 用分号，与 `where` 糖的习惯恰好相反，别记混。
+- All dialect syntax is parsed with `sepBy` separators or turned into ASTs by
+  macros, so it is **completely indentation-independent**;
+- items inside `do { }` **must be separated by `;`** (otherwise adjacent items
+  merge into a single application);
+- `do` items and brace branches are natively layout-free (`withoutPosition`), but
+  `by { }` and struct literals `{ }` still enforce column checks (each element's
+  column ≥ first element's column) — use `by'` / `struct'` for multi-line or
+  misindented code;
+- struct literals use commas while the dialect `struct'` uses semicolons — the
+  opposite of the `where` sugar convention; don't mix them up.
 
-手写示例见 [examples/dialect_demo.lean](examples/dialect_demo.lean)（全文件缩进
-随意、注释任意穿插，7 项 `#eval` 全部正确）。
+A hand-written example lives in [examples/dialect_demo.lean](examples/dialect_demo.lean)
+(arbitrary indentation, comments anywhere; all 7 `#eval`s produce correct results).
 
-## 一键规范器用法
+## One-shot normalizer usage
 
 ```sh
-lean --run bracenorm.lean <输入.lean> [输出.lean]
-# 省略输出路径时写入 <输入>.braced.lean
+lean --run bracenorm.lean <input.lean> [output.lean]
+# default output: <input>.braced.lean
 ```
 
-算法：整文件解析成语法树 → **插入式文本改写**（只在记号边界插入 `{ }`/`;`、
-替换 `where`/`|`/`end` 等少数关键字记号）→ 原文与注释逐字节保留。
-不移动任何记号的列位置，显式分隔符只会放松解析约束，因此转换**保语义**。
+Algorithm: parse the whole file into a syntax tree → **insertion-only text
+rewriting** (insert `{ }`/`;` at token boundaries, replace a handful of keyword
+tokens such as `where`/`|`/`end`) → original text and comments preserved byte
+for byte. No token's column is ever moved, and explicit separators only relax
+parsing constraints, so the conversion is **semantics-preserving**.
 
-转换表：
+Conversion table:
 
-* 顶层命令序列 → `block' { c1; c2; ... }`
-* `namespace N ... end` → `namespace' N { ... }`（`section` 同理）
+* top-level command sequence → `block' { c1; c2; ... }`
+* `namespace N ... end` → `namespace' N { ... }` (same for `section`)
 * `mutual ... end` → `mutual' { ... }`
-* `do` 布局块 → 原生 `do { ...; ... }`
-* `by` 策略块 → `by' { ...; ... }`
-* `match`/`fun` 分支 → `match'`/`fun'`
-* `where` 结构实例 → `struct' { x := v; ... }`
-* `structure` 字段 → `structure' S where { x : T; ... }`
-* 方程定义 `def f : T | p => e` → `def f : T := fun' { p => e }`
-* `let`/`have` 布局链 → 分号形式
+* `do` layout blocks → native `do { ...; ... }`
+* `by` tactic blocks → `by' { ...; ... }`
+* `match`/`fun` alternatives → `match'`/`fun'`
+* `where` struct instances → `struct' { x := v; ... }`
+* `structure` fields → `structure' S where { x : T; ... }`
+* equation definitions `def f : T | p => e` → `def f : T := fun' { p => e }`
+* `let`/`have` layout chains → semicolon form
 
-输出文件自包含（方言外壳内联在文件头，只需 `import Lean`），可直接
-`lean 输出.lean` 编译。
+The output file is self-contained (the dialect preamble is inlined; only
+`import Lean` is needed) and compiles directly with `lean output.lean`.
 
-无法安全转换的构造只发警告并保持原样（仍布局敏感）：letRec/`where` 子句、
-computedField、带 `extends`/`deriving`/默认值的 structure、含或模式的分支、
-`match h : e` 带名判别式。文件自带的 import（含第三方库记号）按头部
-imports 建解析环境，正常支持。
+Constructs that cannot be safely converted produce a warning and are kept as-is
+(still layout-sensitive): letRec/`where` clauses, computedField, `structure`
+with `extends`/`deriving`/default values, alternatives with or-patterns,
+`match h : e` discriminants. The input file's own imports (including third-party
+notation) are supported: the parser environment is built from the header imports.
 
-## 验证记录
+## Verification
 
-* [examples/standard_demo.lean](examples/standard_demo.lean)（标准布局风格）
-  经规范器转换后编译零错误，追加 8 项 `#eval` 与原文件输出逐字节一致；
-* `do { }` / `by' { }` / `struct' { }` 等免布局性质经编译器探针实测
-  （错列缩进、行首分号、注释穿插均通过）。
+* [examples/standard_demo.lean](examples/standard_demo.lean) (standard layout
+  style) converts with the normalizer and compiles with zero errors; 8 appended
+  `#eval`s produce byte-identical output to the original file;
+* the layout-free properties of `do { }` / `by' { }` / `struct' { }` were verified
+  with compiler probes (misindented columns, semicolons at line starts,
+  interleaved comments all pass).
