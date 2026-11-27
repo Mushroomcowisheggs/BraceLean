@@ -12,6 +12,9 @@
 
 环境：Lean 4.36.0（其他版本未实测）。
 
+方言**无关键字后缀**：`match e with { ... }` 等写法与原生写法自动共存——
+解析器按最长匹配派发，带花括号的形式吃得更长自动胜出，原生形式自动回退。
+
 ## 对接器用法
 
 ```sh
@@ -23,14 +26,14 @@ lean 你的文件.lean                   # 需让 LEAN_PATH 指向本目录（�
 
 | 方言语法 | 替代的布局敏感写法 |
 |---|---|
-| `block' { c1; c2; ... }` | 顶层命令序列 |
-| `namespace' N { ... }` / `section' [N] { ... }` | `namespace ... end` |
-| `mutual' { ... }` | `mutual ... end` |
-| `match' e with { p => e; ... }` | `match ... with \| ...` |
-| `fun' { p => e; ... }` | `fun \| ...` |
-| `by' { t1; t2; ... }` | `by` 策略块 |
-| `struct' { x := v; ... }` | 结构体实例值 `{ x := v, ... }` |
-| `structure' S where { x : T; ... }` | `structure` 字段 |
+| `{ c1; c2; ... }` | 顶层命令序列 |
+| `namespace N { ... }` / `section N { ... }` | `namespace ... end` |
+| `mutual { ... }` | `mutual ... end` |
+| `match e with { p => e; ... }` | `match ... with \| ...` |
+| `fun { p => e; ... }` | `fun \| ...` |
+| `by { t1; t2; ... }` | `by` 策略块 |
+| `{ x := v; y := w; }` | 结构体实例值 `{ x := v, y := w }`（逗号） |
+| `structure S where { x : T; ...; }` | `structure` 字段 |
 
 原生即免布局、直接使用：`do { ...; ... }`、`let x := e; ...`、
 `if c then { ... } else { ... }`、`for ... do { ... }`、inductive 的 `|` 分支。
@@ -39,10 +42,14 @@ lean 你的文件.lean                   # 需让 LEAN_PATH 指向本目录（�
 
 - 所有方言语法都基于 `sepBy` 分隔符解析或宏展开建树，**与缩进完全无关**；
 - `do { }` 项之间**必须写 `;`**（否则相邻项会被拼成应用表达式）；
-- `do` 项/花括号分支内部原生免布局（`withoutPosition`），但 `by { }` 与结构体
-  字面量 `{ }` 内部仍有列检查（元素列 ≥ 首元素列）——所以多行错列场景用
-  `by'` / `struct'`；
-- `{ }` 字面量用逗号、方言 `struct'` 用分号，与 `where` 糖的习惯恰好相反，别记混。
+- 原生 `by { }` 与结构体字面量 `{ }` 内部仍有列检查（元素列 ≥ 首元素列）——
+  方言的 `;` 形式无列检查，原生形式解析失败时自动由方言接管；
+- 原生写法原样保留：`fun { x } => ...`（隐式绑定器）、
+  `structure S where { x : Nat }`（隐式字段）、`{ x := 1, y := 2 }`（逗号字面量）
+  语义均不受影响；
+- **单字段结构体的花括号必须以 `;` 结尾**（`structure S where { x : Nat; }`），
+  否则 `{ x : Nat }` 会按原生的隐式字段解析（这是有意保留的原生语义）；
+- `match e with { ... }` 的判别式须为普通项（方言形式不支持 `match h : e with`）。
 
 手写示例见 [examples/dialect_demo.lean](examples/dialect_demo.lean)（全文件缩进
 随意、注释任意穿插，7 项 `#eval` 全部正确）。
@@ -60,15 +67,15 @@ lean --run bracenorm.lean <输入.lean> [输出.lean]
 
 转换表：
 
-* 顶层命令序列 → `block' { c1; c2; ... }`
-* `namespace N ... end` → `namespace' N { ... }`（`section` 同理）
-* `mutual ... end` → `mutual' { ... }`
+* 顶层命令序列 → `{ c1; c2; ... }`
+* `namespace N ... end` → `namespace N { ... }`（`section` 同理）
+* `mutual ... end` → `mutual { ... }`
 * `do` 布局块 → 原生 `do { ...; ... }`
-* `by` 策略块 → `by' { ...; ... }`
-* `match`/`fun` 分支 → `match'`/`fun'`
-* `where` 结构实例 → `struct' { x := v; ... }`
-* `structure` 字段 → `structure' S where { x : T; ... }`
-* 方程定义 `def f : T | p => e` → `def f : T := fun' { p => e }`
+* `by` 策略块 → `by { ...; ... }`
+* `match`/`fun` 分支 → `match e with { ... }` / `fun { ... }`
+* `where` 结构实例 → `:= { x := v; ... }`
+* `structure` 字段 → `structure S where { x : T; ...; }`
+* 方程定义 `def f : T | p => e` → `def f : T := fun { p => e }`
 * `let`/`have` 布局链 → 分号形式
 
 输出文件自包含（方言外壳内联在文件头，只需 `import Lean`），可直接
@@ -83,5 +90,6 @@ imports 建解析环境，正常支持。
 
 * [examples/standard_demo.lean](examples/standard_demo.lean)（标准布局风格）
   经规范器转换后编译零错误，追加 8 项 `#eval` 与原文件输出逐字节一致；
-* `do { }` / `by' { }` / `struct' { }` 等免布局性质经编译器探针实测
-  （错列缩进、行首分号、注释穿插均通过）。
+* 方言与原生写法共存：原生 `match`/`fun`/`by`/逗号字面量/`where`/隐式绑定器/
+  隐式字段全部实测语义不变；
+* 免布局性质经编译器探针实测（错列缩进、行首分号、注释穿插均通过）。

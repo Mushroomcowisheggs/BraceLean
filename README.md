@@ -12,6 +12,10 @@ explicit brace + semicolon style. Two tools:
 
 Requirements: Lean 4.36.0 (other versions untested).
 
+The dialect uses **no keyword suffixes**: forms like `match e with { ... }` coexist
+with the native forms automatically. The parser dispatches on longest match — the
+brace form consumes more and wins; the native form is the automatic fallback.
+
 ## Adapter usage
 
 ```sh
@@ -23,14 +27,14 @@ Then `import Brace` in your file to use:
 
 | Dialect syntax | Layout-sensitive form it replaces |
 |---|---|
-| `block' { c1; c2; ... }` | top-level command sequence |
-| `namespace' N { ... }` / `section' [N] { ... }` | `namespace ... end` |
-| `mutual' { ... }` | `mutual ... end` |
-| `match' e with { p => e; ... }` | `match ... with \| ...` |
-| `fun' { p => e; ... }` | `fun \| ...` |
-| `by' { t1; t2; ... }` | `by` tactic block |
-| `struct' { x := v; ... }` | struct instance `{ x := v, ... }` |
-| `structure' S where { x : T; ... }` | `structure` fields |
+| `{ c1; c2; ... }` | top-level command sequence |
+| `namespace N { ... }` / `section N { ... }` | `namespace ... end` |
+| `mutual { ... }` | `mutual ... end` |
+| `match e with { p => e; ... }` | `match ... with \| ...` |
+| `fun { p => e; ... }` | `fun \| ...` |
+| `by { t1; t2; ... }` | `by` tactic block |
+| `{ x := v; y := w; }` | struct instance `{ x := v, y := w }` (commas) |
+| `structure S where { x : T; ...; }` | `structure` fields |
 
 Natively layout-free, use as-is: `do { ...; ... }`, `let x := e; ...`,
 `if c then { ... } else { ... }`, `for ... do { ... }`, inductive `|` alternatives.
@@ -41,12 +45,17 @@ Notes:
   macros, so it is **completely indentation-independent**;
 - items inside `do { }` **must be separated by `;`** (otherwise adjacent items
   merge into a single application);
-- `do` items and brace branches are natively layout-free (`withoutPosition`), but
-  `by { }` and struct literals `{ }` still enforce column checks (each element's
-  column ≥ first element's column) — use `by'` / `struct'` for multi-line or
-  misindented code;
-- struct literals use commas while the dialect `struct'` uses semicolons — the
-  opposite of the `where` sugar convention; don't mix them up.
+- native `by { }` and struct literals `{ }` still enforce column checks (each
+  element's column ≥ first element's column) — the dialect `;` forms are
+  column-free and win longest-match whenever the native form would fail;
+- native spellings stay untouched: `fun { x } => ...` (implicit binders),
+  `structure S where { x : Nat }` (implicit fields), `{ x := 1, y := 2 }`
+  (comma literals) all keep their original meaning;
+- **a single-field `structure` block must end with `;`** (`structure S where
+  { x : Nat; }`) — without it, `{ x : Nat }` is the native implicit-field form
+  (deliberately preserved);
+- in `match e with { ... }` the discriminator must be a plain term
+  (`match h : e with` is not supported by the dialect form).
 
 A hand-written example lives in [examples/dialect_demo.lean](examples/dialect_demo.lean)
 (arbitrary indentation, comments anywhere; all 7 `#eval`s produce correct results).
@@ -66,15 +75,15 @@ parsing constraints, so the conversion is **semantics-preserving**.
 
 Conversion table:
 
-* top-level command sequence → `block' { c1; c2; ... }`
-* `namespace N ... end` → `namespace' N { ... }` (same for `section`)
-* `mutual ... end` → `mutual' { ... }`
+* top-level command sequence → `{ c1; c2; ... }`
+* `namespace N ... end` → `namespace N { ... }` (same for `section`)
+* `mutual ... end` → `mutual { ... }`
 * `do` layout blocks → native `do { ...; ... }`
-* `by` tactic blocks → `by' { ...; ... }`
-* `match`/`fun` alternatives → `match'`/`fun'`
-* `where` struct instances → `struct' { x := v; ... }`
-* `structure` fields → `structure' S where { x : T; ... }`
-* equation definitions `def f : T | p => e` → `def f : T := fun' { p => e }`
+* `by` tactic blocks → `by { ...; ... }`
+* `match`/`fun` alternatives → `match e with { ... }` / `fun { ... }`
+* `where` struct instances → `:= { x := v; ... }`
+* `structure` fields → `structure S where { x : T; ...; }`
+* equation definitions `def f : T | p => e` → `def f : T := fun { p => e }`
 * `let`/`have` layout chains → semicolon form
 
 The output file is self-contained (the dialect preamble is inlined; only
@@ -91,6 +100,8 @@ notation) are supported: the parser environment is built from the header imports
 * [examples/standard_demo.lean](examples/standard_demo.lean) (standard layout
   style) converts with the normalizer and compiles with zero errors; 8 appended
   `#eval`s produce byte-identical output to the original file;
-* the layout-free properties of `do { }` / `by' { }` / `struct' { }` were verified
-  with compiler probes (misindented columns, semicolons at line starts,
-  interleaved comments all pass).
+* dialect and native spellings coexist: native `match`/`fun`/`by`/comma
+  literals/`where`/implicit binders/implicit fields all verified unchanged
+  alongside the dialect forms;
+* the layout-free properties were verified with compiler probes (misindented
+  columns, semicolons at line starts, interleaved comments all pass).

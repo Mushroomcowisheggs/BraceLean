@@ -10,15 +10,15 @@ import Lean
 替换极少数关键字记号），原文文本与注释全部原样保留。由于不移动任何记号的
 列位置，且显式分隔符只会放松解析约束，改写后文件的解析结果与原文件一致。
 
-转换表：
-* 顶层命令序列           → `block' { c1; c2; ... }`
-* `namespace N ... end`  → `namespace' N { ... }`（`section` 同理）
-* `mutual ... end`       → `mutual' { ... }`
+转换表（输出为无关键字后缀的花括号方言，与原生写法自动共存）：
+* 顶层命令序列           → `{ c1; c2; ... }`
+* `namespace N ... end`  → `namespace N { ... }`（`section` 同理）
+* `mutual ... end`       → `mutual { ... }`
 * `do` 布局块            → 原生 `do { ...; ... }`（withoutPosition，免布局）
-* `by` 策略块            → `by' { ...; ... }`（原生 `by { }` 有列检查）
-* `match`/`fun` 分支     → `match'`/`fun'`（花括号+分号分支）
-* `where` 结构实例       → `struct' { x := v; ... }`
-* `structure` 字段       → `structure' S where { x : T; ... }`
+* `by` 策略块            → `by { ...; ... }`（原生 `by { }` 有列检查）
+* `match`/`fun` 分支     → `match ... with { ... }` / `fun { ... }`
+* `where` 结构实例       → `:= { x := v; ... }`（分号字面量）
+* `structure` 字段       → `structure S where { x : T; ...; }`
 无法安全转换的（方程定义、letRec、computedField 等）只发警告、保持原样。
 -/
 
@@ -134,7 +134,7 @@ def doWraps (src : String) (stx : Syntax) : R := Id.run do
       r := r ++ sepEdits src doTrailingSep items
   r
 
-/-- match e with | ... → match' e with { ...; ... } -/
+/-- match e with | ... → match e with { ...; ... } -/
 def matchRewrite (src : String) (m : Syntax) : R :=
   if !(emptySlot m[1]! && emptySlot m[2]!) then
     warn (s!"{posStr src (m.getPos?.getD 0)}: match 变体未转换")
@@ -144,19 +144,17 @@ def matchRewrite (src : String) (m : Syntax) : R :=
     match altEdits m[5]! with
     | none => warn (s!"{posStr src (m.getPos?.getD 0)}: match 分支含复杂模式，未转换")
     | some aes =>
-      concatR #[emit (ins (m[0]!.getTailPos?.getD 0) "'"),
-                emit (ins (m[4]!.getTailPos?.getD 0) " {"),
+      concatR #[emit (ins (m[4]!.getTailPos?.getD 0) " {"),
                 emitAll aes,
                 emit (ins (m[5]!.getTailPos?.getD 0) " }")]
 
-/-- fun | ... → fun' { ...; ... } -/
+/-- fun | ... → fun { ...; ... } -/
 def funRewrite (src : String) (f : Syntax) : R :=
   match altEdits f[1]! with
   | none => warn (s!"{posStr src (f.getPos?.getD 0)}: fun 分支含复杂模式，未转换")
   | some aes =>
     let atPos := f[0]!.getTailPos?.getD 0
-    concatR #[emit (ins atPos "'"),
-              emit (ins atPos " {"),
+    concatR #[emit (ins atPos " {"),
               emitAll aes,
               emit (ins (f[1]!.getTailPos?.getD 0) " }")]
 
@@ -168,7 +166,7 @@ def fieldOK (f : Syntax) : Bool :=
   emptySlot (f[1]![0]!) && emptySlot (f[1]![1]!) &&
   kindStr (f[1]![2]!) == "Lean.Parser.Term.structInstFieldDef"
 
-/-- where x := v; y := w → struct' { x := v; y := w } -/
+/-- where x := v; y := w → := { x := v; y := w } -/
 def whereRewrite (src : String) (w : Syntax) : R :=
   if !(emptySlot w[2]!) then
     warn (s!"{posStr src (w.getPos?.getD 0)}: where ... finally 子句未转换")
@@ -177,7 +175,7 @@ def whereRewrite (src : String) (w : Syntax) : R :=
     if !(fields.all fieldOK) then
       warn (s!"{posStr src (w.getPos?.getD 0)}: where 字段含简写/点路径/with 等，未转换")
     else
-      concatR #[emit (rep (w[0]!.getPos?.getD 0) (w[0]!.getTailPos?.getD 0) ":= struct' {"),
+      concatR #[emit (rep (w[0]!.getPos?.getD 0) (w[0]!.getTailPos?.getD 0) ":= {"),
                 sepEdits src noTrailingSep (itemChildren w[1]![0]!.getArgs),
                 emit (ins (w[1]!.getTailPos?.getD 0) " }")]
 
@@ -190,7 +188,7 @@ def structFieldOK (f : Syntax) : Bool :=
   kindStr (f[2]![1]![0]!) == "Lean.Parser.Term.typeSpec" &&
   emptySlot (f[3]!)
 
-/-- structure S where x : T / y : U → structure' S where { x : T; y : U } -/
+/-- structure S where x : T / y : U → structure S where { x : T; y : U; } -/
 def structCmdRewrite (src : String) (s : Syntax) : R :=
   let p := s.getPos?.getD 0
   if !(emptySlot s[3]!) then
@@ -205,12 +203,11 @@ def structCmdRewrite (src : String) (s : Syntax) : R :=
     if !(fields.all structFieldOK) then
       warn (s!"{posStr src p}: structure 字段含默认值/修饰符等，未转换")
     else
-      concatR #[emit (ins (s[0]![0]!.getTailPos?.getD 0) "'"),
-                emit (ins (fc[0]!.getTailPos?.getD 0) " {"),
+      concatR #[emit (ins (fc[0]!.getTailPos?.getD 0) " {"),
                 sepEdits src noTrailingSep fields,
-                emit (ins (fc[2]!.getTailPos?.getD 0) " }")]
+                emit (ins (fc[2]!.getTailPos?.getD 0) " ; }")]
 
-/-- by { t1; t2 } → by' { t1; t2 }（原生 by 花括号内有列检查） -/
+/-- by { t1; t2 } → by { t1; t2 }（方言分号形式，免列检查） -/
 def byRewrite (src : String) (b : Syntax) : R :=
   let seq := b[1]!
   if seq.getArgs.size != 1 then
@@ -220,27 +217,24 @@ def byRewrite (src : String) (b : Syntax) : R :=
     let ik := kindStr inner
     let atPos := b[0]!.getTailPos?.getD 0
     if ik == "Lean.Parser.Tactic.tacticSeq1Indented" then
-      concatR #[emit (ins atPos "'"),
-                emitAll (wrapEdits (some atPos) inner),
+      concatR #[emitAll (wrapEdits (some atPos) inner),
                 sepEdits src noTrailingSep (itemChildren inner[0].getArgs)]
     else if ik == "Lean.Parser.Tactic.tacticSeqBracketed" then
-      concatR #[emit (ins atPos "'"),
-                sepEdits src noTrailingSep (itemChildren inner[1].getArgs)]
+      concatR #[sepEdits src noTrailingSep (itemChildren inner[1].getArgs)]
     else
       warn (s!"{posStr src (b.getPos?.getD 0)}: by 策略序列形状未知，未转换")
 
-/-- mutual ... end → mutual' { ... } -/
+/-- mutual ... end → mutual { ... } -/
 def mutualRewrite (src : String) (m : Syntax) : R :=
   if m.getArgs.size != 3 then
     warn (s!"{posStr src (m.getPos?.getD 0)}: mutual 形状未知，未转换")
   else
     let atPos := m[0]!.getTailPos?.getD 0
-    concatR #[emit (ins atPos "'"),
-              emit (ins atPos " {"),
+    concatR #[emit (ins atPos " {"),
               sepEdits src noTrailingSep m[1]!.getArgs,
               emit (rep (m[2]!.getPos?.getD 0) (m[2]!.getTailPos?.getD 0) " }")]
 
-/-- 方程定义 `def f : T | p => e | ...` → `def f : T := fun' { p => e; ... }` -/
+/-- 方程定义 `def f : T | p => e | ...` → `def f : T := fun { p => e; ... }` -/
 def eqnDefRewrite (src : String) (d : Syntax) : R :=
   let p := d.getPos?.getD 0
   if !(emptySlot d[2]!) then
@@ -251,7 +245,7 @@ def eqnDefRewrite (src : String) (d : Syntax) : R :=
     match altEdits d[0]! with
     | none => warn (s!"{posStr src p}: 方程定义含复杂模式，保持原样（布局敏感）")
     | some aes =>
-      concatR #[emit (ins (d[0]!.getPos?.getD 0) ":= fun' { "),
+      concatR #[emit (ins (d[0]!.getPos?.getD 0) ":= fun { "),
                 emitAll aes,
                 emit (ins (d[0]!.getTailPos?.getD 0) " }")]
 
@@ -312,10 +306,8 @@ partial def processScope (src : String) (cmds : Array Syntax) (start stop : Nat)
       if !first then r := r ++ emit (ins headPos "; ")
       first := false
       if k == "Lean.Parser.Command.namespace" then
-        r := r ++ emit (ins (c[0]!.getTailPos?.getD 0) "'")
         r := r ++ emit (ins (c[1]!.getTailPos?.getD 0) " {")
       else
-        r := r ++ emit (ins (c[1]!.getTailPos?.getD 0) "'")
         if emptySlot c[2]! then
           r := r ++ emit (ins (c[1]!.getTailPos?.getD 0) " {")
         else
@@ -352,52 +344,51 @@ def applyEdits (src : String) (edits : Array Edit) : Except String String := do
 def dialectDecls : String :=
   "open Lean Elab Command
 
-elab \"block' \" \"{\" cmds:sepBy(command, \";\", \"; \", allowTrailingSep) \"}\" : command => do
+elab \"{\" cmds:sepBy(command, \";\", \"; \", allowTrailingSep) \"}\" : command => do
   for c in (cmds : Array (Syntax)) do
     elabCommand c
 
-elab \"namespace' \" ns:ident \" {\" cmds:sepBy(command, \";\", \"; \", allowTrailingSep) \"}\" : command => do
+elab \"namespace \" ns:ident \" {\" cmds:sepBy(command, \";\", \"; \", allowTrailingSep) \"}\" : command => do
   elabCommand (← `(command| namespace $ns))
   for c in (cmds : Array (Syntax)) do
     elabCommand c
   elabCommand (← `(command| end $ns))
 
-elab \"section' \" ns:ident \" {\" cmds:sepBy(command, \";\", \"; \", allowTrailingSep) \"}\" : command => do
+elab \"section \" ns:ident \" {\" cmds:sepBy(command, \";\", \"; \", allowTrailingSep) \"}\" : command => do
   elabCommand (← `(command| section $ns))
   for c in (cmds : Array (Syntax)) do
     elabCommand c
   elabCommand (← `(command| end $ns))
 
-elab \"section' \" \"{\" cmds:sepBy(command, \";\", \"; \", allowTrailingSep) \"}\" : command => do
+elab \"section \" \"{\" cmds:sepBy(command, \";\", \"; \", allowTrailingSep) \"}\" : command => do
   elabCommand (← `(command| section))
   for c in (cmds : Array (Syntax)) do
     elabCommand c
   elabCommand (← `(command| end))
 
-syntax \"mutual' \" \"{\" sepBy(command, \";\", \"; \", allowTrailingSep) \"}\" : command
-macro_rules
-  | `(mutual' { $[$cmds:command];* }) => `(command| mutual $[$cmds:command]* end)
+elab \"mutual \" \"{\" cmds:sepBy(command, \";\", \"; \", allowTrailingSep) \"}\" : command => do
+  elabCommand (← `(command| mutual $[$cmds:command]* end))
 
-syntax \"structure' \" ident \" where \" \"{\" sepBy(ident \" : \" term, \";\", \"; \", allowTrailingSep) \"}\" : command
+syntax (priority := 500) \"structure \" ident \" where \" \"{\" sepBy(ident \" : \" term, \";\", \"; \", allowTrailingSep) \"}\" : command
 macro_rules
-  | `(structure' $id:ident where { $[$ns:ident : $ts:term];* }) =>
-    `(structure $id:ident where $[($ns:ident : $ts:term)]*)
+  | `(structure $id:ident where { $[$ns:ident : $ts:term];* }) =>
+    `(command| structure $id:ident where $[($ns:ident : $ts:term)]*)
 
-syntax \"by' \" \"{\" sepBy(tactic, \";\", \"; \", allowTrailingSep) \"}\" : term
-macro_rules
-  | `(by' { $[$ts:tactic];* }) => `(by $[$ts:tactic];*)
+syntax (name := braceBy) (priority := 2000) \"by \" \"{\" sepBy(tactic, \";\", \"; \", allowTrailingSep) \"}\" : term
+macro_rules (kind := braceBy)
+  | `(by { $[$ts:tactic];* }) => `(by $[$ts:tactic];*)
 
-syntax \"struct' \" \"{\" sepBy(ident \" := \" term, \";\", \"; \", allowTrailingSep) \"}\" : term
-macro_rules
-  | `(struct' { $[$ns:ident := $vs:term];* }) => `({ $[$ns:ident := $vs:term],* })
+syntax (name := semiStructLit) (priority := 2000) \"{\" sepBy(ident \" := \" term, \";\", \"; \", allowTrailingSep) \"}\" : term
+macro_rules (kind := semiStructLit)
+  | `({ $[$ns:ident := $vs:term];* }) => `({ $[$ns:ident := $vs:term],* })
 
-syntax \"match' \" term \" with \" \"{\" sepBy(term \" => \" term, \";\", \"; \", allowTrailingSep) \"}\" : term
+syntax \"match \" term \" with \" \"{\" sepBy(term \" => \" term, \";\", \"; \", allowTrailingSep) \"}\" : term
 macro_rules
-  | `(match' $e with { $[$ps => $es];* }) => `(match ($e) with $[| $ps => $es]*)
+  | `(match $e with { $[$ps => $es];* }) => `(match ($e) with $[| $ps => $es]*)
 
-syntax \"fun' \" \"{\" sepBy(term \" => \" term, \";\", \"; \", allowTrailingSep) \"}\" : term
+syntax \"fun \" \"{\" sepBy(term \" => \" term, \";\", \"; \", allowTrailingSep) \"}\" : term
 macro_rules
-  | `(fun' { $[$ps => $es];* }) => `(fun $[| $ps => $es]*)"
+  | `(fun { $[$ps => $es];* }) => `(fun $[| $ps => $es]*)"
 
 -- ── 主流程 ──────────────────────────────────────────────────
 
@@ -418,7 +409,7 @@ unsafe def run (inp outp : String) : IO Unit := do
   let firstPos := cmds[0]!.getPos?.getD 0
   let lastPos := cmds[cmds.size - 1]!.getTailPos?.getD 0
   let extras := #[ins 0 "import Lean\n\n-- ==== 花括号方言外壳（bracenorm 自动生成） ====\n",
-                  ins firstPos (dialectDecls ++ "\n\n-- ==== 规范化后的代码 ====\nblock' { "),
+                  ins firstPos (dialectDecls ++ "\n\n-- ==== 规范化后的代码 ====\n{ "),
                   ins lastPos " }"]
   for w in w1 ++ w2 do
     IO.println s!"[警告] {w}"
