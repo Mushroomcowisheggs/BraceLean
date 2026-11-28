@@ -6,6 +6,7 @@
 !README.zh-CN.md
 !Brace.lean
 !bracenorm.lean
+!bracefmt.lean
 !examples/
 !examples/dialect_demo.lean
 !examples/standard_demo.lean

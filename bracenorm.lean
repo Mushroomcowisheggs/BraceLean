@@ -250,32 +250,41 @@ def eqnDefRewrite (src : String) (d : Syntax) : R :=
                 emit (ins (d[0]!.getTailPos?.getD 0) " }")]
 
 /-- 语法树遍历：已知构造改写 + do 块包装 + 递归 + 未知布局构造告警 -/
-partial def walk (src : String) (stx : Syntax) : R :=
+partial def walk (src : String) (stx : Syntax) (inLetChain : Bool := false) : R :=
   match stx with
   | .node _ _ args =>
     let k := kindStr stx
-    let specific : R :=
-      if k == "Lean.Parser.Term.match" then matchRewrite src stx
-      else if k == "Lean.Parser.Term.fun" && args.size ≥ 2 &&
-              kindStr args[1]! == "Lean.Parser.Term.matchAlts" then funRewrite src stx
-      else if k == "Lean.Parser.Command.whereStructInst" then whereRewrite src stx
-      else if k == "Lean.Parser.Command.structure" then structCmdRewrite src stx
-      else if k == "Lean.Parser.Term.byTactic" then byRewrite src stx
-      else if k == "Lean.Parser.Command.mutual" then mutualRewrite src stx
-      else if k == "Lean.Parser.Term.matchAltsWhereDecls" then eqnDefRewrite src stx
-      else if k.contains "letRec" then
-        warn (s!"{posStr src (stx.getPos?.getD 0)}: letRec/where 子句保持原样（布局敏感）")
-      else if k == "Lean.Parser.Term.let" || k == "Lean.Parser.Term.have" then
-        -- `let x := e \n body` → `let x := e; body`（分号形式免布局）
-        let last := args[args.size - 1]!
+    if k == "Lean.Parser.Term.let" || k == "Lean.Parser.Term.have" then
+      -- `let x := e \n body` → `{ let x := e; body }`（顶层绑定链包一层花括号，链内用分号分隔）
+      let lastIdx := args.size - 1
+      let last := args[lastIdx]!
+      let wrapR : R :=
+        if !inLetChain then
+          emitAll #[ins (stx.getPos?.getD 0) "{ ", ins (stx.getTailPos?.getD 0) " }"]
+        else pureR
+      let sepR : R :=
         if args.size ≥ 2 && !(gapHasSemi src (args[args.size - 2]!.getTailPos?.getD 0) (last.getPos?.getD 0)) then
           emit (ins (last.getPos?.getD 0) "; ")
         else pureR
-      else if k.contains "computedField" then
-        warn (s!"{posStr src (stx.getPos?.getD 0)}: computedField 保持原样（布局敏感）")
-      else pureR
-    let rec_ := concatR (args.map (walk src))
-    specific ++ doWraps src stx ++ rec_
+      let rec_ := concatR (args.mapIdx fun i a => walk src a (inLetChain := i == lastIdx))
+      wrapR ++ sepR ++ doWraps src stx ++ rec_
+    else
+      let specific : R :=
+        if k == "Lean.Parser.Term.match" then matchRewrite src stx
+        else if k == "Lean.Parser.Term.fun" && args.size ≥ 2 &&
+                kindStr args[1]! == "Lean.Parser.Term.matchAlts" then funRewrite src stx
+        else if k == "Lean.Parser.Command.whereStructInst" then whereRewrite src stx
+        else if k == "Lean.Parser.Command.structure" then structCmdRewrite src stx
+        else if k == "Lean.Parser.Term.byTactic" then byRewrite src stx
+        else if k == "Lean.Parser.Command.mutual" then mutualRewrite src stx
+        else if k == "Lean.Parser.Term.matchAltsWhereDecls" then eqnDefRewrite src stx
+        else if k.contains "letRec" then
+          warn (s!"{posStr src (stx.getPos?.getD 0)}: letRec/where 子句保持原样（布局敏感）")
+        else if k.contains "computedField" then
+          warn (s!"{posStr src (stx.getPos?.getD 0)}: computedField 保持原样（布局敏感）")
+        else pureR
+      let rec_ := concatR (args.map fun a => walk src a false)
+      specific ++ doWraps src stx ++ rec_
   | _ => pureR
 
 -- ── 命令列表：namespace/section 分组 + 分号 ──────────────────
@@ -344,6 +353,10 @@ def applyEdits (src : String) (edits : Array Edit) : Except String String := do
 def dialectDecls : String :=
   "open Lean Elab Command
 
+elab \"module \" \"{\" cmds:sepBy(command, \";\", \"; \", allowTrailingSep) \"}\" \";\" : command => do
+  for c in (cmds : Array (Syntax)) do
+    elabCommand c
+
 elab \"{\" cmds:sepBy(command, \";\", \"; \", allowTrailingSep) \"}\" : command => do
   for c in (cmds : Array (Syntax)) do
     elabCommand c
@@ -388,7 +401,15 @@ macro_rules
 
 syntax \"fun \" \"{\" sepBy(term \" => \" term, \";\", \"; \", allowTrailingSep) \"}\" : term
 macro_rules
-  | `(fun { $[$ps => $es];* }) => `(fun $[| $ps => $es]*)"
+  | `(fun { $[$ps => $es];* }) => `(fun $[| $ps => $es]*)
+
+syntax (name := braceLetBlock) (priority := 2000) \"{\" \"let \" letDecl \"; \" term \";\"? \"}\" : term
+macro_rules (kind := braceLetBlock)
+  | `({ let $d:letDecl ; $body:term $[;]? }) => `(let $d:letDecl ; $body)
+
+syntax (name := braceHaveBlock) (priority := 2000) \"{\" \"have \" letDecl \"; \" term \";\"? \"}\" : term
+macro_rules (kind := braceHaveBlock)
+  | `({ have $d:letDecl ; $body:term $[;]? }) => `(have $d:letDecl ; $body)"
 
 -- ── 主流程 ──────────────────────────────────────────────────
 
@@ -415,9 +436,9 @@ unsafe def run (inp outp : String) : IO Unit := do
     if imports.any (·.module == `Lean) then #[]
     else #[ins 0 "import Lean\n\n"]
   let openExtras := importHeader ++ #[
-    ins firstPos ("-- ==== 花括号方言外壳（bracenorm 自动生成） ====\n" ++ dialectDecls ++ "\n\n-- ==== 规范化后的代码 ====\n{ ")
+    ins firstPos ("-- ==== 花括号方言外壳（bracenorm 自动生成） ====\n" ++ dialectDecls ++ "\n\n-- ==== 规范化后的代码 ====\nmodule { ")
   ]
-  let closeExtras := #[ins lastPos " }"]
+  let closeExtras := #[ins lastPos " };"]
   for w in w1 ++ w2 do
     IO.println s!"[警告] {w}"
   match applyEdits src (openExtras ++ e1 ++ e2 ++ closeExtras) with

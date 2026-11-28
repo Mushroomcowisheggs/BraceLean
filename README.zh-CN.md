@@ -3,12 +3,13 @@
 > English version: [README.md](README.md)
 
 把 Lean 4 的布局敏感语法（缩进承载结构）改写为显式花括号 + 分号风格。
-两件工具：
+三件工具：
 
 | 工具 | 文件 | 作用 |
 |---|---|---|
 | **对接器** | [Brace.lean](Brace.lean) | 可复用模块：`import Brace` 后可直接手写花括号方言 |
 | **一键规范器** | [bracenorm.lean](bracenorm.lean) | 把标准布局风格的 `.lean` 文件自动转换为花括号方言 |
+| **格式化器** | [bracefmt.lean](bracefmt.lean) | 按 4 空格 K&R / 1TBS 风格重排花括号方言的换行、空格与缩进 |
 
 环境：Lean 4.36.0（其他版本未实测）。
 
@@ -26,7 +27,7 @@ lean 你的文件.lean                   # 需让 LEAN_PATH 指向本目录（�
 
 | 方言语法 | 替代的布局敏感写法 |
 |---|---|
-| `{ c1; c2; ... }` | 顶层命令序列 |
+| `module { c1; c2; ... };` | 顶层命令序列（亦兼容裸 `{ ... }`） |
 | `namespace N { ... }` / `section N { ... }` | `namespace ... end` |
 | `mutual { ... }` | `mutual ... end` |
 | `match e with { p => e; ... }` | `match ... with \| ...` |
@@ -34,6 +35,7 @@ lean 你的文件.lean                   # 需让 LEAN_PATH 指向本目录（�
 | `by { t1; t2; ... }` | `by` 策略块 |
 | `{ x := v; y := w; }` | 结构体实例值 `{ x := v, y := w }`（逗号） |
 | `structure S where { x : T; ...; }` | `structure` 字段 |
+| `{ let x := e; ...; body; }` | `let` / `have` 局部绑定块 |
 
 原生即免布局、直接使用：`do { ...; ... }`、`let x := e; ...`、
 `if c then { ... } else { ... }`、`for ... do { ... }`、inductive 的 `|` 分支。
@@ -60,6 +62,18 @@ lean 你的文件.lean                   # 需让 LEAN_PATH 指向本目录（�
 lean --run bracenorm.lean <输入.lean> [输出.lean]
 # 省略输出路径时写入 <输入>.braced.lean
 ```
+
+## 格式化器用法
+
+```sh
+lean --run bracefmt.lean <输入.lean> [输出.lean]
+# 省略输出路径时打印到标准输出
+```
+
+重排顶层 `module { ... };`（及旧版 `{ ... }`）块的换行、空格与缩进：4 空格缩进、
+K&R / 1TBS 花括号（`{` 不换行、`} else {` 同行）、行尾分号、短结构体字面量与
+`by { rfl }` 单行保持、块内空白行保留当前级缩进空格，同时原样保留头部 `import` /
+方言外壳与全部注释。
 
 算法：整文件解析成语法树 → **插入式文本改写**（只在记号边界插入 `{ }`/`;`、
 替换 `where`/`|`/`end` 等少数关键字记号）→ 原文与注释逐字节保留。

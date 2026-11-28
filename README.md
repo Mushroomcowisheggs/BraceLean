@@ -3,12 +3,13 @@
 > 中文版本：[README.zh-CN.md](README.zh-CN.md)
 
 Rewrite Lean 4's layout-sensitive syntax (structure carried by indentation) in an
-explicit brace + semicolon style. Two tools:
+explicit brace + semicolon style. Three tools:
 
 | Tool | File | Purpose |
 |---|---|---|
 | **Adapter** | [Brace.lean](Brace.lean) | Reusable module: `import Brace`, then write the brace dialect directly |
 | **One-shot normalizer** | [bracenorm.lean](bracenorm.lean) | Automatically converts a layout-style `.lean` file to the brace dialect |
+| **Formatter** | [bracefmt.lean](bracefmt.lean) | Reformats line breaks, whitespace, and 4-space K&R indentation for brace-dialect files |
 
 Requirements: Lean 4.36.0 (other versions untested).
 
@@ -27,7 +28,7 @@ Then `import Brace` in your file to use:
 
 | Dialect syntax | Layout-sensitive form it replaces |
 |---|---|
-| `{ c1; c2; ... }` | top-level command sequence |
+| `module { c1; c2; ... };` | top-level command sequence (bare `{ ... }` also accepted) |
 | `namespace N { ... }` / `section N { ... }` | `namespace ... end` |
 | `mutual { ... }` | `mutual ... end` |
 | `match e with { p => e; ... }` | `match ... with \| ...` |
@@ -35,6 +36,7 @@ Then `import Brace` in your file to use:
 | `by { t1; t2; ... }` | `by` tactic block |
 | `{ x := v; y := w; }` | struct instance `{ x := v, y := w }` (commas) |
 | `structure S where { x : T; ...; }` | `structure` fields |
+| `{ let x := e; ...; body; }` | `let` / `have` local binding blocks |
 
 Natively layout-free, use as-is: `do { ...; ... }`, `let x := e; ...`,
 `if c then { ... } else { ... }`, `for ... do { ... }`, inductive `|` alternatives.
@@ -66,6 +68,18 @@ A hand-written example lives in [examples/dialect_demo.lean](examples/dialect_de
 lean --run bracenorm.lean <input.lean> [output.lean]
 # default output: <input>.braced.lean
 ```
+
+## Formatter usage
+
+```sh
+lean --run bracefmt.lean <input.lean> [output.lean]
+# prints to stdout when output.lean is omitted
+```
+
+Reformats top-level `module { ... };` (and legacy `{ ... }`) blocks with 4-space
+indentation, K&R/1TBS braces (`{` on the same line, `} else {` on the same line),
+trailing semicolons, inline short struct literals / `by { rfl }`, and indented
+blank lines while preserving comments and header imports/preambles.
 
 Algorithm: parse the whole file into a syntax tree → **insertion-only text
 rewriting** (insert `{ }`/`;` at token boundaries, replace a handful of keyword

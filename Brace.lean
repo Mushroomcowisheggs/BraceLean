@@ -11,7 +11,7 @@ open Lean Elab Command
 用法：`import Brace`。
 
 覆盖（左侧方言 ⇄ 右侧布局敏感的原生写法）：
-* `{ c1; c2; ... }`                顶层命令块
+* `module { c1; c2; ... };`        顶层命令块（亦兼容裸 `{ c1; c2; ... };`）
 * `namespace N { ... }`            命名空间块（`section` 同理）
 * `mutual { ... }`                 互递归块
 * `match e with { p => e; ... }`   match 分支
@@ -19,6 +19,7 @@ open Lean Elab Command
 * `by { t1; t2; ... }`             策略块
 * `{ x := v; y := w; }`            结构体实例值（分号分隔）
 * `structure S where { x : T; ... }`  结构体字段
+* `{ let x := e; ...; body; }`     `let` / `have` 局部绑定块
 
 原生即免布局：`do { ...; ... }`、`let x := e; ...`、
 `if c then { ... } else { ... }`、inductive 的 `|` 分支。
@@ -34,7 +35,11 @@ open Lean Elab Command
 
 -- ── 命令级 ────────────────────────────────────────────────
 
--- 顶层命令块：`{ def a := 1; def b := 2; }`
+-- 顶层命令块：`module { def a := 1; def b := 2; };`（亦兼容裸 `{ ... }`）
+elab "module " "{" cmds:sepBy(command, ";", "; ", allowTrailingSep) "}" ";" : command => do
+  for c in (cmds : Array (Syntax)) do
+    elabCommand c
+
 elab "{" cmds:sepBy(command, ";", "; ", allowTrailingSep) "}" : command => do
   for c in (cmds : Array (Syntax)) do
     elabCommand c
@@ -91,3 +96,12 @@ macro_rules
 syntax "fun " "{" sepBy(term " => " term, ";", "; ", allowTrailingSep) "}" : term
 macro_rules
   | `(fun { $[$ps => $es];* }) => `(fun $[| $ps => $es]*)
+
+-- 局部绑定块：`{ let x := e; ...; body; }` / `{ have h : T := p; ...; body; }`
+syntax (name := braceLetBlock) (priority := 2000) "{" "let " letDecl "; " term ";"? "}" : term
+macro_rules (kind := braceLetBlock)
+  | `({ let $d:letDecl ; $body:term $[;]? }) => `(let $d:letDecl ; $body)
+
+syntax (name := braceHaveBlock) (priority := 2000) "{" "have " letDecl "; " term ";"? "}" : term
+macro_rules (kind := braceHaveBlock)
+  | `({ have $d:letDecl ; $body:term $[;]? }) => `(have $d:letDecl ; $body)
