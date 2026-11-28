@@ -38,6 +38,8 @@ structure Tok where
   text           : String
   spaceBefore    : Bool
   newlinesBefore : Nat
+  lo             : Nat := 0
+  hi             : Nat := 0
   deriving Inhabited
 
 -- ── 词法扫描（保留字符串、字符字面量、转义标识符与嵌套注释） ──
@@ -117,27 +119,32 @@ def tokenize (src : String) : Array Tok := Id.run do
       i := i + 2
       while i < cs.size && cs[i]! != '\n' do
         i := i + 1
-      toks := toks.push ⟨.lineComment, sliceChars cs start i, spaceBefore, newlinesBefore⟩
+      toks := toks.push ⟨.lineComment, sliceChars cs start i, spaceBefore, newlinesBefore, start, i⟩
       spaceBefore := false
       newlinesBefore := 0
     else if c == '/' && i + 1 < cs.size && cs[i + 1]! == '-' then
       let start := i
       i := scanBlockComment cs i
-      toks := toks.push ⟨.blockComment, sliceChars cs start i, spaceBefore, newlinesBefore⟩
+      toks := toks.push ⟨.blockComment, sliceChars cs start i, spaceBefore, newlinesBefore, start, i⟩
       spaceBefore := false
       newlinesBefore := 0
     else if c == '{' then
-      toks := toks.push ⟨.lbrace, "{", spaceBefore, newlinesBefore⟩
+      toks := toks.push ⟨.lbrace, "{", spaceBefore, newlinesBefore, i, i + 1⟩
       spaceBefore := false
       newlinesBefore := 0
       i := i + 1
     else if c == '}' then
-      toks := toks.push ⟨.rbrace, "}", spaceBefore, newlinesBefore⟩
+      toks := toks.push ⟨.rbrace, "}", spaceBefore, newlinesBefore, i, i + 1⟩
       spaceBefore := false
       newlinesBefore := 0
       i := i + 1
+    else if c == '<' && i + 2 < cs.size && cs[i + 1]! == ';' && cs[i + 2]! == '>' then
+      toks := toks.push ⟨.other, "<;>", spaceBefore, newlinesBefore, i, i + 3⟩
+      spaceBefore := false
+      newlinesBefore := 0
+      i := i + 3
     else if c == ';' then
-      toks := toks.push ⟨.semi, ";", spaceBefore, newlinesBefore⟩
+      toks := toks.push ⟨.semi, ";", spaceBefore, newlinesBefore, i, i + 1⟩
       spaceBefore := false
       newlinesBefore := 0
       i := i + 1
@@ -146,6 +153,8 @@ def tokenize (src : String) : Array Tok := Id.run do
       while i < cs.size do
         let ch := cs[i]!
         if isWsChar ch || isDelim ch then
+          break
+        if ch == '<' && i + 2 < cs.size && cs[i + 1]! == ';' && cs[i + 2]! == '>' then
           break
         if ch == '-' && i + 1 < cs.size && cs[i + 1]! == '-' then
           break
@@ -161,7 +170,7 @@ def tokenize (src : String) : Array Tok := Id.run do
           | none => i := i + 1
         else
           i := i + 1
-      toks := toks.push ⟨.other, sliceChars cs start i, spaceBefore, newlinesBefore⟩
+      toks := toks.push ⟨.other, sliceChars cs start i, spaceBefore, newlinesBefore, start, i⟩
       spaceBefore := false
       newlinesBefore := 0
   toks
@@ -305,7 +314,7 @@ private def findTopLevelBraceSpan (src : String) : Option (Nat × Nat × Nat) :=
 mutual
 inductive Elem where
   | tok   (t : Tok)
-  | block (items : Array Item) (trailingComments : Array Tok) (hadSemi : Bool) (spaceBefore : Bool)
+  | block (items : Array Item) (trailingComments : Array Tok) (hadSemi : Bool) (spaceBefore : Bool) (rawLo : Nat) (rawHi : Nat)
   deriving Inhabited
 
 structure Item where
@@ -315,12 +324,14 @@ structure Item where
 end
 
 /-- 从 `pos`（指向 `{` 之后）解析到匹配的 `}` -/
-partial def parseBlock (toks : Array Tok) (pos : Nat) : Array Item × Array Tok × Bool × Nat := Id.run do
+partial def parseBlock (toks : Array Tok) (pos : Nat) : Array Item × Array Tok × Bool × Nat × Nat := Id.run do
   let mut items : Array Item := #[]
   let mut cur : Array Elem := #[]
   let mut curBlank := false
   let mut pendingBlank := false
   let mut hadSemi := false
+  let mut paren : Int := 0
+  let mut brack : Int := 0
   let mut i := pos
   while i < toks.size do
     let t := toks[i]!
@@ -334,35 +345,43 @@ partial def parseBlock (toks : Array Tok) (pos : Nat) : Array Item × Array Tok 
           let cs := cur.filterMap fun
             | .tok tk => some tk
             | _ => none
-          return (items, cs, hadSemi, i + 1)
+          return (items, cs, hadSemi, i + 1, t.lo)
         else
           items := items.push ⟨cur, curBlank⟩
-      return (items, #[], hadSemi, i + 1)
+      return (items, #[], hadSemi, i + 1, t.lo)
     | .semi =>
-      hadSemi := true
-      if !cur.isEmpty then
-        items := items.push ⟨cur, curBlank⟩
-        cur := #[]
-        curBlank := false
-      if t.newlinesBefore ≥ 2 then
-        pendingBlank := true
+      if paren > 0 || brack > 0 then
+        cur := cur.push (.tok t)
+      else
+        hadSemi := true
+        if !cur.isEmpty then
+          items := items.push ⟨cur, curBlank⟩
+          cur := #[]
+          curBlank := false
+        if t.newlinesBefore ≥ 2 then
+          pendingBlank := true
       i := i + 1
     | .lbrace =>
       if cur.isEmpty then
         curBlank := pendingBlank || t.newlinesBefore ≥ 2
         pendingBlank := false
-      let (subItems, subTrail, subSemi, nextI) := parseBlock toks (i + 1)
-      cur := cur.push (.block subItems subTrail subSemi t.spaceBefore)
+      let (subItems, subTrail, subSemi, nextI, closeLo) := parseBlock toks (i + 1)
+      cur := cur.push (.block subItems subTrail subSemi t.spaceBefore t.hi closeLo)
       i := nextI
     | _ =>
       if cur.isEmpty then
         curBlank := pendingBlank || t.newlinesBefore ≥ 2
         pendingBlank := false
+      if t.kind == .other then
+        let (p', b') := updateBrackets t.text paren brack
+        paren := p'
+        brack := b'
       cur := cur.push (.tok t)
       i := i + 1
   if !cur.isEmpty then
     items := items.push ⟨cur, curBlank⟩
-  (items, #[], hadSemi, i)
+  let endPos := if toks.isEmpty then 0 else toks[toks.size - 1]!.hi
+  (items, #[], hadSemi, i, endPos)
 
 -- ── 排版辅助判断 ────────────────────────────────────────────
 
@@ -491,11 +510,129 @@ private def tryInlineBlock (cfg : Config) (prevWord : String) (prevPrevWord : St
     else
       none
 
+private def hasLayoutTactic (items : Array Item) : Bool :=
+  items.any fun it =>
+    let hasBar := it.elems.any fun
+      | .tok t => t.kind == .other && t.text == "|"
+      | _ => false
+    let hasArrow := it.elems.any fun
+      | .tok t => t.kind == .other && t.text == "=>"
+      | _ => false
+    let hasBullet := it.elems.any fun
+      | .tok t => t.kind == .other && t.text == "·"
+      | _ => false
+    let startsBarOrCase := match firstNonCommentTok it.elems with
+      | some t => t.text == "|" || t.text == "case"
+      | none => false
+    (hasBar && hasArrow) || hasBullet || startsBarOrCase
+
+private def leadingSpaces (s : String) : Nat := Id.run do
+  let mut n : Nat := 0
+  for c in s.toList do
+    if c == ' ' then n := n + 1
+    else if c == '\t' then n := n + 4
+    else break
+  return n
+
+private def trimRightSpaces (s : String) : String :=
+  s.trimAsciiEnd.toString
+
+private def isLayoutStructure (elems : Array Elem) : Bool := Id.run do
+  let some first := firstNonCommentTok elems | return false
+  if first.text != "structure" then return false
+  let mut seenWhere := false
+  for e in elems do
+    match e with
+    | .tok t =>
+      if t.kind == .other && t.text == "where" then
+        seenWhere := true
+    | .block .. =>
+      if seenWhere then return false
+  seenWhere
+
+private def elemSpanLo (e : Elem) : Option Nat :=
+  match e with
+  | .tok t => some t.lo
+  | .block _ _ _ _ rawLo _ => if rawLo > 0 then some (rawLo - 1) else some 0
+
+private def elemSpanHi (e : Elem) : Option Nat :=
+  match e with
+  | .tok t => some t.hi
+  | .block _ _ _ _ _ rawHi => some (rawHi + 1)
+
+/-- 保留原生布局敏感项（如带参数的 `structure S (A : Type) where ...`）的内部相对缩进 -/
+private def reindentRawItem (cfg : Config) (level : Nat) (rawItem : String) (addSemi : Bool) : String := Id.run do
+  let rawLines := rawItem.splitOn "\n"
+  let arr := rawLines.toArray
+  let mut lo := 0
+  let mut hi := arr.size
+  while lo < hi && (arr[lo]!).trimAscii.toString.isEmpty do
+    lo := lo + 1
+  while hi > lo && (arr[hi - 1]!).trimAscii.toString.isEmpty do
+    hi := hi - 1
+  if lo >= hi then
+    return ""
+  -- 首行（从 item 首个 token 起）直接以 `level` 缩进；后续行按最小非空缩进对齐到 `level + 1`
+  let target0 := mkIndent cfg level
+  let targetSub := mkIndent cfg (level + 1)
+  let mut minSub : Option Nat := none
+  for k in [lo + 1 : hi] do
+    let line := arr[k]!
+    if !line.trimAscii.toString.isEmpty then
+      let ind := leadingSpaces line
+      minSub := match minSub with
+        | none => some ind
+        | some m => some (Nat.min m ind)
+  let baseSub := minSub.getD 0
+  let mut out := target0 ++ (trimRightSpaces arr[lo]!).trimAsciiStart.toString
+  for k in [lo + 1 : hi] do
+    let line := trimRightSpaces arr[k]!
+    if line.isEmpty then
+      out := out ++ "\n" ++ targetSub
+    else
+      let dropped := String.ofList (line.toList.drop baseSub)
+      out := out ++ "\n" ++ targetSub ++ dropped
+  if addSemi then
+    out := out ++ ";"
+  out
+
+/-- 保留布局敏感 `by { ... }` 块内的相对缩进，仅将基准缩进对齐到 `level + 1` -/
+private def reindentRawBlock (cfg : Config) (level : Nat) (rawBody : String) : String := Id.run do
+  let rawLines := rawBody.splitOn "\n"
+  let mut lo := 0
+  let mut hi := rawLines.length
+  let arr := rawLines.toArray
+  while lo < hi && (arr[lo]!).trimAscii.toString.isEmpty do
+    lo := lo + 1
+  while hi > lo && (arr[hi - 1]!).trimAscii.toString.isEmpty do
+    hi := hi - 1
+  if lo >= hi then
+    return "{}"
+  let mut minInd : Option Nat := none
+  for k in [lo:hi] do
+    let line := arr[k]!
+    if !line.trimAscii.toString.isEmpty then
+      let ind := leadingSpaces line
+      minInd := match minInd with
+        | none => some ind
+        | some m => some (Nat.min m ind)
+  let base := minInd.getD 0
+  let target := mkIndent cfg (level + 1)
+  let mut out := "{\n"
+  for k in [lo:hi] do
+    let line := trimRightSpaces arr[k]!
+    if line.isEmpty then
+      out := out ++ target ++ "\n"
+    else
+      let dropped := String.ofList (line.toList.drop base)
+      out := out ++ target ++ dropped ++ "\n"
+  out ++ mkIndent cfg level ++ "}"
+
 -- ── 递归格式化输出 ──────────────────────────────────────────
 
 mutual
 
-partial def formatItem (cfg : Config) (level : Nat) (elems : Array Elem) (needSemi : Bool)
+partial def formatItem (cfg : Config) (blockChars : Array Char) (level : Nat) (elems : Array Elem) (needSemi : Bool)
     (isStructBody : Bool) : String := Id.run do
   -- 先把项开头的独立注释行拆出来
   let mut idx := 0
@@ -527,6 +664,18 @@ partial def formatItem (cfg : Config) (level : Nat) (elems : Array Elem) (needSe
     | _ => break
 
   let rest := elems.extract idx stopIdx
+  if isLayoutStructure rest then
+    match elemSpanLo rest[0]!, elemSpanHi rest[rest.size - 1]! with
+    | some rLo, some rHi =>
+      let mut res := out ++ reindentRawItem cfg level (sliceChars blockChars rLo rHi) true
+      for tc in tailComments do
+        if tc.newlinesBefore > 0 then
+          res := res ++ "\n" ++ mkIndent cfg level ++ tc.text
+        else
+          res := res ++ " " ++ tc.text
+      return res
+    | _, _ => pure ()
+
   let breakAt? := findDefLetBreak rest
 
   out := out ++ mkIndent cfg level
@@ -553,28 +702,35 @@ partial def formatItem (cfg : Config) (level : Nat) (elems : Array Elem) (needSe
         out := out ++ t.text
         first := false
       else
-        if !first then
+        if !first && t.kind != .semi then
           if t.spaceBefore || t.newlinesBefore > 0 then
             out := out ++ " "
         out := out ++ t.text
         prevPrevWord := prevWord
         prevWord := t.text
         first := false
-    | .block subItems subTrail subSemi spaceBefore =>
+    | .block subItems subTrail subSemi spaceBefore rawLo rawHi =>
       let isStructSub := prevWord == "where" && prevPrevWord != ""
-      match tryInlineBlock cfg prevWord prevPrevWord subItems subTrail subSemi with
-      | some inlineStr =>
-        if !first && (spaceBefore || isBlockKeyword prevWord) then
-          out := out ++ " "
-        out := out ++ inlineStr
-        first := false
-        endedWithMultilineBlock := false
-      | none =>
+      if prevWord == "by" && hasLayoutTactic subItems then
         if !first then
           out := out ++ " "
-        out := out ++ formatBlock cfg curLevel subItems subTrail isStructSub
+        out := out ++ reindentRawBlock cfg curLevel (sliceChars blockChars rawLo rawHi)
         first := false
         endedWithMultilineBlock := true
+      else
+        match tryInlineBlock cfg prevWord prevPrevWord subItems subTrail subSemi with
+        | some inlineStr =>
+          if !first && (spaceBefore || isBlockKeyword prevWord) then
+            out := out ++ " "
+          out := out ++ inlineStr
+          first := false
+          endedWithMultilineBlock := false
+        | none =>
+          if !first then
+            out := out ++ " "
+          out := out ++ formatBlock cfg blockChars curLevel subItems subTrail isStructSub
+          first := false
+          endedWithMultilineBlock := true
       prevPrevWord := prevWord
       prevWord := "}"
 
@@ -589,7 +745,7 @@ partial def formatItem (cfg : Config) (level : Nat) (elems : Array Elem) (needSe
 
   out
 
-partial def formatBlock (cfg : Config) (level : Nat)
+partial def formatBlock (cfg : Config) (blockChars : Array Char) (level : Nat)
     (items : Array Item) (trailingComments : Array Tok) (isStructBody : Bool) : String := Id.run do
   if items.isEmpty && trailingComments.isEmpty then
     return "{}"
@@ -607,7 +763,7 @@ partial def formatBlock (cfg : Config) (level : Nat)
 
     let startsDefLet := (findDefLetBreak it.elems).isSome
     let needSemi := !isLast || isStructBody
-    out := out ++ formatItem cfg itemLevel it.elems needSemi isStructBody ++ "\n"
+    out := out ++ formatItem cfg blockChars itemLevel it.elems needSemi isStructBody ++ "\n"
 
     if startsDefLet then
       inLetChain := true
@@ -633,12 +789,13 @@ def formatSource (cfg : Config) (rawSrc : String) : String :=
     let prefixStr := sliceChars cs 0 lo
     let blockStr := sliceChars cs bracePos hi
     let suffixStr := sliceChars cs hi cs.size
+    let blockChars := blockStr.toList.toArray
     let toks := tokenize blockStr
     if toks.isEmpty || toks[0]!.kind != .lbrace then
       src
     else
-      let (items, trail, _, _) := parseBlock toks 1
-      let formatted := "module " ++ formatBlock cfg 0 items trail false ++ ";"
+      let (items, trail, _, _, _) := parseBlock toks 1
+      let formatted := "module " ++ formatBlock cfg blockChars 0 items trail false ++ ";"
       let trimmedSuffix := suffixStr.trimAsciiEnd.toString
       let tail := if trimmedSuffix.isEmpty then "\n" else trimmedSuffix ++ "\n"
       prefixStr ++ formatted ++ tail
