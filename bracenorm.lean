@@ -393,7 +393,10 @@ macro_rules
 -- ── 主流程 ──────────────────────────────────────────────────
 
 unsafe def run (inp outp : String) : IO Unit := do
-  let src ← IO.FS.readFile ⟨inp⟩
+  -- `Lean.Parser.mkInputContext` 默认启用 `normalizeLineEndings`（将 `\r\n` 转为 `\n`），
+  -- 语法树中的字节偏移基于 LF 文本；因此这里必须先做 `crlfToLf`，
+  -- 避免在 Windows CRLF 文件上出现偏移错位与 UTF-8 截断乱码。
+  let src := (← IO.FS.readFile ⟨inp⟩).crlfToLf
   let (imports, _, _) ← Lean.Elab.parseImports src inp
   Lean.enableInitializersExecution
   Lean.initSearchPath (← Lean.findSysroot)
@@ -408,12 +411,16 @@ unsafe def run (inp outp : String) : IO Unit := do
   let (e2, w2) := processScope src cmds 0 cmds.size
   let firstPos := cmds[0]!.getPos?.getD 0
   let lastPos := cmds[cmds.size - 1]!.getTailPos?.getD 0
-  let extras := #[ins 0 "import Lean\n\n-- ==== 花括号方言外壳（bracenorm 自动生成） ====\n",
-                  ins firstPos (dialectDecls ++ "\n\n-- ==== 规范化后的代码 ====\n{ "),
-                  ins lastPos " }"]
+  let importHeader :=
+    if imports.any (·.module == `Lean) then #[]
+    else #[ins 0 "import Lean\n\n"]
+  let openExtras := importHeader ++ #[
+    ins firstPos ("-- ==== 花括号方言外壳（bracenorm 自动生成） ====\n" ++ dialectDecls ++ "\n\n-- ==== 规范化后的代码 ====\n{ ")
+  ]
+  let closeExtras := #[ins lastPos " }"]
   for w in w1 ++ w2 do
     IO.println s!"[警告] {w}"
-  match applyEdits src (e1 ++ e2 ++ extras) with
+  match applyEdits src (openExtras ++ e1 ++ e2 ++ closeExtras) with
   | .error e => throw (IO.userError e)
   | .ok out =>
     IO.FS.writeFile ⟨outp⟩ out

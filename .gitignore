@@ -1,7 +1,11 @@
-# 构建产物
-*.olean
-*.c
-*.o
+# 白名单模式：默认忽略全部文件，仅放行项目源文件
+*
 
-# 规范器输出
-*.braced.lean
+!.gitignore
+!README.md
+!README.zh-CN.md
+!Brace.lean
+!bracenorm.lean
+!examples/
+!examples/dialect_demo.lean
+!examples/standard_demo.lean
